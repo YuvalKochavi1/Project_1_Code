@@ -108,7 +108,7 @@ def plot_standard_front_analytic_models(
     plot_analytic_if_available(
         times_to_store,
         analytic_positions_marshak,
-        label=r"Marshak BC",
+        label=r"$\mathrm{Effected\ HR}$",
         linestyle="-",
         color='blue',
     )
@@ -122,7 +122,7 @@ def plot_standard_front_analytic_models(
     plot_analytic_if_available(
         times_to_store,
         analytic_positions_2D,
-        label=fr"2D effects",
+        label=fr"Modified Cohen et al.",
         linestyle="-",
         color='black',
     )
@@ -131,7 +131,7 @@ def plot_standard_front_analytic_models(
         _smooth_tail_from_time(times_to_store, analytic_positions_2D_lam_eff, start_time_ns=3.5, window=11)
         if Material == "SiO2_copper"
         else analytic_positions_2D_lam_eff,
-        label=fr"2D effects + $\lambda_{{\mathrm{{eff}}}}$",
+        label=fr"Transport correction",
         linestyle="-",
         color='red',
     )

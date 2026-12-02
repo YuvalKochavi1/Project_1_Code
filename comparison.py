@@ -471,8 +471,8 @@ def compare_with_article_2_exp3_13a(times_to_store):
         analytic_positions_marshak=analytic_positions_marshak,
         analytic_positions_2D=analytic_positions_2D,
         analytic_positions_2D_lam_eff=analytic_positions_2D_lam_eff,
-        analytic_positions_no_marshak=analytic_positions_no_marshak,
-        analytic_positions_gold_loss=analytic_positions_gold_loss,
+        # analytic_positions_no_marshak=analytic_positions_no_marshak,
+        # analytic_positions_gold_loss=analytic_positions_gold_loss,
     )
     if analytic_position_Be_lost is not None:
         plt.plot(
@@ -613,10 +613,10 @@ def compare_with_article_2_exp4_14(times_to_store):
     plot_standard_front_analytic_models(
         times_to_store, 
         analytic_positions_marshak=analytic_positions_marshak, 
-        analytic_positions_gold_loss=analytic_position_gold_loss,
+        #analytic_positions_gold_loss=analytic_position_gold_loss,
         analytic_positions_2D_lam_eff=analytic_positions_2D_lam_eff,
         analytic_positions_2D=analytic_positions_2D,
-        analytic_positions_no_marshak=analytic_positions_no_marshak,
+        #analytic_positions_no_marshak=analytic_positions_no_marshak,
         )
 
     plot_csv_errorbar(article_front_path("exp_results.csv"), y_scale=10,xerr=0.1,fmt='o',capsize=4,elinewidth=1.5,markersize=6,label="Expt. data", color='black')
@@ -626,6 +626,7 @@ def compare_with_article_2_exp4_14(times_to_store):
     plt.ylabel(r"$x_F$ [cm]", fontsize=18, fontname='serif')
     plt.ylim(0,0.2)
     plt.legend(prop={'family': 'serif'})
+    plt.grid(True)
     plt.tight_layout()
 
     save_figure("front_position - ablation varying rho (n=1.5).png", model1_5=True)
@@ -797,7 +798,7 @@ def compare_with_article_2_exp5_15b(times_to_store):
         analytic_positions_marshak=analytic_positions_marshak,
         analytic_positions_2D=analytic_positions_2D,
         analytic_positions_2D_lam_eff=analytic_positions_2D_lam_eff,
-        analytic_positions_no_marshak=analytic_position_HR,
+        # analytic_positions_no_marshak=analytic_position_HR,
     )
 
     # plot_csv_curves([
@@ -902,7 +903,7 @@ def compare_with_article_2_exp7_17(times_to_store):
         times_to_store,
         analytic_positions_marshak=analytic_positions_marshak,
         analytic_positions_2D=analytic_positions_vacuum_lost,
-        analytic_positions_no_marshak=analytic_positions_no_marshak,
+        #analytic_positions_no_marshak=analytic_positions_no_marshak,
         analytic_positions_2D_lam_eff=analytic_positions_2D_lam_eff,
     )
 
