@@ -73,11 +73,20 @@ Main numerical sequence:
 
 3. Implicit solve (`implicit_step(...)`)
   - Build lagged coefficients from current state.
-  - Build sparse linear system.
-  - Solve with direct or iterative linear solver.
+  - Build the five-point stencil (diagonal, four off-diagonals, right-hand side) for all unknown cells at once.
+  - Solve the linear system (see "Linear solver" below).
   - Reconstruct full `E` and update `UR` implicitly.
 
-4. Derived diagnostics methods
+4. Linear solver (`linear_solver` argument of `SelfSimilarDiffusion2D`)
+  - `"direct"` (default): SuperLU with a symmetric ordering and diagonal pivoting, which is safe because the matrix is diagonally dominant.
+    - Only the cells that are coupled to their neighbors are factorized. A cell in the cold region ahead of the front, whose neighbors contribute less than `active_set_tol` (default `1e-14`) of its right-hand side, is solved as `x = rhs / diag`.
+    - Every step is verified: the neglected neighbor terms are re-checked with the solved `E`, and the factorized cells must satisfy the full system to a relative residual of `1e-12`. Cells that fail are added and the solve is repeated; if that does not converge, the full system is solved, and as a last resort the reference solver is used.
+    - `active_set=False` factorizes the full system every step.
+    - `sim.solver_stats` counts the steps, the cells factorized, and the fallbacks to the reference solver.
+  - `"reference"`: the original full-system `spsolve`. It is several times slower and is kept for cross-checking; results agree with `"direct"` to about `1e-12`.
+  - `"bicgstab"`: Jacobi-preconditioned iterative solve (approximate), with fallback to `spsolve`.
+
+5. Derived diagnostics methods
   - `compute_front_at_r(...)`
   - `compute_front_surface(...)`
   - `compute_energy_foam(...)`

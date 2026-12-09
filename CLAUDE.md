@@ -9,7 +9,7 @@ Plain Python scripts, not an installable package. Run everything **from the repo
 .venv\Scripts\python.exe radiation_flux.py                 # detector flux + flux-curvature analysis
 .venv\Scripts\python.exe 1D_simulation\run_1D_simulation.py
 .venv\Scripts\python.exe 2D_simulation\run_2D_simulation.py
-.venv\Scripts\python.exe -m unittest discover -s tests     # 17 tests, about 20 s
+.venv\Scripts\python.exe -m unittest discover -s tests     # 21 tests, under 30 s
 ```
 
 At the time of writing, 1 test fails: `test_sio2_plot_uses_recomputed_overlay_with_requested_options` in `tests/test_post_breakout_profiles.py`. There is no pytest, so use unittest.
@@ -48,6 +48,7 @@ Entry point: `model_main.analytic_wave_front_dispatch(times_to_store, mode=..., 
   - `simulation_2d_core.py` holds the physics, `simulation_2d_pipeline.py` the orchestration, `simulation_2d_plots.py` the plotting.
   - `run_default_pipeline(material=..., coating_material="Gold"|"Copper"|"Be", gold_g_scale=...)` runs a case.
   - Runs are slow: dt is about 5e-15 s with adaptive steps.
+  - The default linear solver factorizes only the heated cells and checks every step; `linear_solver="reference"` is the original full `spsolve`, kept for cross-checking (see `2D_simulation/2D_SIMULATION_FLOW.md`).
 - Scripts in `1D_simulation/`, `2D_simulation/` and `Comparisons/` add the project root to `sys.path` themselves, so they can be run from anywhere.
 - `Comparisons/<Experiment>/<Material>/`: standalone scripts that overlay simulation CSVs, analytic CSVs and article data for the paper figures.
 - `GrayHR/`: a self-contained Gray Hammer–Rosen solver package. It has **its own `parameters.py`** and imports its modules as top-level names, so it only works when run from inside `GrayHR/`. It name-clashes with the root `parameters.py`.

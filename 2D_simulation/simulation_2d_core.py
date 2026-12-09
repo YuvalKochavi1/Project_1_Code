@@ -17,7 +17,11 @@ Geometry:
 
 Implementation:
 - Builds one sparse linear system for E^{n+1} each step: (I/dt - div(D grad) + coupling_diag) E^{n+1} = rhs
-- Uses scipy.sparse.linalg.spsolve (direct). For large grids, switch to CG + preconditioner.
+- Default linear solver ("direct"): SuperLU with a symmetric ordering and diagonal pivoting (safe because
+  the matrix is diagonally dominant). Only the rows that are coupled to their neighbors are factorized;
+  rows in the cold region ahead of the front decouple and are solved as x = rhs / diag. Every step is
+  verified against the full system and falls back to the original full spsolve if the check fails.
+- linear_solver="reference" is the original full-system spsolve, kept for cross-checking.
 
 Keep your material model hooks sigma_of_T(T), beta_of_T(T), etc.
 """
@@ -26,8 +30,8 @@ import csv
 import bisect
 import numpy as np
 import tqdm
-from scipy.sparse import csr_matrix  # type: ignore[import-untyped]
-from scipy.sparse.linalg import spsolve, bicgstab, LinearOperator  # type: ignore[import-untyped]
+from scipy.sparse import csc_matrix, csr_matrix  # type: ignore[import-untyped]
+from scipy.sparse.linalg import spsolve, splu, bicgstab, LinearOperator  # type: ignore[import-untyped]
 
 # -----------------------------
 # Constants & unit conversions
@@ -137,7 +141,10 @@ class SelfSimilarDiffusion2D:
         # initial material temperature
         T_material_0_K=300.0,
         # linear solve controls (runtime-critical)
-        linear_solver="direct",  # "direct" (matches reference) or "bicgstab" (faster, approximate)
+        linear_solver="direct",  # "direct" (fast SuperLU path), "reference" (original full spsolve), or "bicgstab" (approximate)
+        active_set=True,  # "direct" only: factorize only the rows that are coupled to their neighbors
+        active_set_tol=1e-14,  # a row is decoupled if its neighbors contribute less than this fraction of its right-hand side
+        active_set_buffer=2,  # extra layers of cells kept around the coupled rows
         linear_tol=1e-10, # for iterative solver; ignored for direct: means "solve until convergence to 1e-10 residual" (relative)
         linear_maxiter=300, # for iterative solver; ignored for direct: maximum iterations before giving up and falling back to direct
         linear_check_residual=True, # for iterative solver; ignored for direct: whether to check residual after solve and fall back to direct if it's too large (recommended, especially for early iterations when solution is changing a lot)
@@ -207,6 +214,11 @@ class SelfSimilarDiffusion2D:
         self.linear_maxiter = int(linear_maxiter)
         self.linear_check_residual = bool(linear_check_residual)
         self.linear_residual_factor = float(linear_residual_factor)
+        self.active_set = bool(active_set)
+        self.active_set_tol = float(active_set_tol)
+        self.active_set_buffer = int(active_set_buffer)
+        # Totals over all "direct" solves: rows sent to the factorization vs rows in the system.
+        self.solver_stats = {"steps": 0, "total_rows": 0, "active_rows": 0, "fallbacks": 0}
 
         # CSR sparsity template is constant in time (only values change)
         self._csr_template = {}  # keyed by marshak_boundary bool
@@ -356,6 +368,163 @@ class SelfSimilarDiffusion2D:
             "pos_jm": pos_jm,
             "pos_jp": pos_jp,
         }
+        # Which rows have each neighbor, and where that neighbor's value goes in the CSR data.
+        for name, pos in (("im", pos_im), ("ip", pos_ip), ("jm", pos_jm), ("jp", pos_jp)):
+            self._csr_template[key]["has_" + name] = pos >= 0
+            self._csr_template[key]["dst_" + name] = pos[pos >= 0]
+
+    # -----------------------------
+    # Direct linear solve
+    # -----------------------------
+    @staticmethod
+    def _lu_solve(indptr, indices, data, rhs):
+        """Solve A x = rhs for a diagonally dominant matrix given in CSR form. Returns None on failure.
+
+        The CSR arrays are passed to SuperLU as the CSC form of A^T (no conversion) and the transposed
+        system is solved. Diagonal pivoting with a symmetric ordering is stable for a diagonally dominant
+        matrix and gives much less fill-in than the default column ordering with partial pivoting.
+        """
+        n = rhs.size
+        A_transposed = csc_matrix((data, indices, indptr), shape=(n, n))
+        try:
+            lu = splu(A_transposed, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
+            x = lu.solve(rhs, trans="T")
+        except RuntimeError:
+            return None
+        return x if np.all(np.isfinite(x)) else None
+
+    @staticmethod
+    def _neighbor_inflow(stencil, x):
+        """sum over neighbors l of |a_kl| x_l for every row k (the off-diagonal entries are <= 0)."""
+        _, off_im, off_ip, off_jm, off_jp = stencil
+        inflow = np.zeros_like(x)
+        inflow[1:] -= off_im[1:] * x[:-1]
+        inflow[:-1] -= off_ip[:-1] * x[1:]
+        inflow[:, 1:] -= off_jm[:, 1:] * x[:, :-1]
+        inflow[:, :-1] -= off_jp[:, :-1] * x[:, 1:]
+        return inflow
+
+    @staticmethod
+    def _grow_mask(mask, layers):
+        for _ in range(layers):
+            grown = mask.copy()
+            grown[1:] |= mask[:-1]
+            grown[:-1] |= mask[1:]
+            grown[:, 1:] |= mask[:, :-1]
+            grown[:, :-1] |= mask[:, 1:]
+            mask = grown
+        return mask
+
+    @staticmethod
+    def _residual_ok(stencil, rhs, x, inflow, rows=None):
+        """Componentwise backward error of A x = rhs, with A x = diag * x - inflow."""
+        diag_x = stencil[0] * x
+        residual = np.abs(rhs - diag_x + inflow)
+        scale = np.abs(diag_x) + np.abs(inflow) + np.abs(rhs)
+        ok = residual <= 1e-12 * scale
+        return bool(ok.all() if rows is None else ok[rows].all())
+
+    def _solve_active_rows(self, tpl, stencil, rhs, x, active):
+        """Solve the rows flagged in `active`, holding the other entries of x fixed."""
+        diag, off_im, off_ip, off_jm, off_jp = stencil
+        Nr = diag.shape[1]
+        rows = np.flatnonzero(active.ravel())
+        n_active = rows.size
+        local = np.full(active.size, -1, dtype=np.int32)
+        local[rows] = np.arange(n_active, dtype=np.int32)
+        x_flat = x.ravel()
+        rhs_active = rhs.ravel()[rows]
+
+        cols = np.empty((n_active, 5), dtype=np.int32)
+        vals = np.empty((n_active, 5), dtype=np.float64)
+        keep = np.empty((n_active, 5), dtype=bool)
+        cols[:, 2] = local[rows]
+        vals[:, 2] = diag.ravel()[rows]
+        keep[:, 2] = True
+        # Neighbors in increasing column order: (i-1, j), (i, j-1), self, (i, j+1), (i+1, j)
+        for slot, name, off, shift in ((0, "im", off_im, -Nr), (1, "jm", off_jm, -1), (3, "jp", off_jp, 1), (4, "ip", off_ip, Nr)):
+            exists = tpl["has_" + name][rows]
+            neighbor = np.where(exists, rows + shift, 0)
+            neighbor_local = local[neighbor]
+            coupled = exists & (neighbor_local >= 0)
+            value = off.ravel()[rows]
+            cols[:, slot] = neighbor_local
+            vals[:, slot] = value
+            keep[:, slot] = coupled
+            fixed = exists & ~coupled
+            rhs_active[fixed] -= value[fixed] * x_flat[neighbor[fixed]]
+
+        indptr = np.zeros(n_active + 1, dtype=np.int32)
+        np.cumsum(keep.sum(axis=1), out=indptr[1:])
+        return self._lu_solve(indptr, cols[keep], vals[keep], rhs_active)
+
+    def _solve_active_set(self, tpl, stencil, rhs, guess):
+        """Factorize only the rows that are coupled to their neighbors.
+
+        A row whose neighbors contribute less than active_set_tol of its right-hand side is solved as
+        x = rhs / diag. The neglected contribution is re-checked with the solved x; rows that fail are
+        added and the solve is repeated. The matrix is an M-matrix with rhs >= 0, so a relative residual
+        below active_set_tol on those rows bounds the relative error of every x by the same tolerance.
+
+        Returns (x, n_active), or None if the full system should be solved instead.
+        """
+        diag = stencil[0]
+        tol_rhs = self.active_set_tol * rhs
+        x_decoupled = rhs / diag
+        active = self._neighbor_inflow(stencil, np.maximum(guess, x_decoupled)) > tol_rhs
+        active = self._grow_mask(active, self.active_set_buffer)
+
+        for _ in range(3):
+            n_active = int(np.count_nonzero(active))
+            if n_active == active.size:
+                return None
+            x = x_decoupled.copy()
+            if n_active:
+                x_active = self._solve_active_rows(tpl, stencil, rhs, x, active)
+                if x_active is None:
+                    return None
+                x[active] = x_active
+            inflow = self._neighbor_inflow(stencil, x)
+            missed = ~active & (inflow > tol_rhs)
+            if not missed.any():
+                if self._residual_ok(stencil, rhs, x, inflow, rows=active):
+                    return x, n_active
+                return None
+            active = self._grow_mask(active | missed, self.active_set_buffer)
+        return None
+
+    @staticmethod
+    def _csr_data(tpl, stencil):
+        """Values of the full system matrix, in the cached CSR layout."""
+        data = np.zeros_like(tpl["data"])
+        data[tpl["pos_self"]] = stencil[0].ravel()
+        for name, off in zip(("im", "ip", "jm", "jp"), stencil[1:]):
+            data[tpl["dst_" + name]] = off.ravel()[tpl["has_" + name]]
+        return data
+
+    def _solve_direct(self, tpl, stencil, rhs, guess):
+        stats = self.solver_stats
+        stats["steps"] += 1
+        stats["total_rows"] += rhs.size
+
+        if self.active_set:
+            result = self._solve_active_set(tpl, stencil, rhs, guess)
+            if result is not None:
+                stats["active_rows"] += result[1]
+                return result[0].ravel()
+
+        stats["active_rows"] += rhs.size
+        b = rhs.ravel()
+        data = self._csr_data(tpl, stencil)
+        x = self._lu_solve(tpl["indptr"], tpl["indices"], data, b)
+        if x is not None:
+            x_grid = x.reshape(rhs.shape)
+            if self._residual_ok(stencil, rhs, x_grid, self._neighbor_inflow(stencil, x_grid)):
+                return x
+
+        stats["fallbacks"] += 1
+        matrix_A = csr_matrix((data, tpl["indices"], tpl["indptr"]), shape=(b.size, b.size))
+        return spsolve(matrix_A, b)
 
     # -----------------------------
     # Material model hooks
@@ -612,7 +781,8 @@ class SelfSimilarDiffusion2D:
         T_n = (U_n / self.a) ** 0.25  # T^n: temperature at time n
         
         # # --- OLD IMPLEMENTATION (kept for reference) ---
-        D_n = self.D_of_T(T_n)  # D^n at cell centers: diffusion coefficient at time n
+        sigma_n = self.sigma_of_T(T_n)  # σ^n: opacity at time n
+        D_n = self.c / (3.0 * sigma_n)  # D^n at cell centers: diffusion coefficient at time n
         
         # # --- NEW IMPLEMENTATION: Direct calculation of D at faces ---
         # # Calculate face temperatures using T_face = ((T_i^4 + T_{i+1}^4) / 2)^(1/4)
@@ -642,7 +812,6 @@ class SelfSimilarDiffusion2D:
             D_r_face = np.sqrt(D_n[:, :-1] * D_n[:, 1:])
         
         beta_n = self.beta_of_T(T_n)  # β^n
-        sigma_n = self.sigma_of_T(T_n)  # σ^n: opacity at time n
 
         # A^n = β^n Δt χ c σ^n: absorption characteristic
         A_n = beta_n * dt_local * self.chi * self.c * sigma_n
@@ -656,13 +825,9 @@ class SelfSimilarDiffusion2D:
         nzi, n_unknown = tpl["nzi"], tpl["n_unknown"]
         indptr, indices = tpl["indptr"], tpl["indices"]
         pos_self = tpl["pos_self"] # position of diagonal entry for each row
-        pos_im = tpl["pos_im"] # position of i-1 neighbor for each row (or -1 if no such neighbor)
-        pos_ip = tpl["pos_ip"] # position of i+1 neighbor for each row (or -1 if no such neighbor)
-        pos_jm = tpl["pos_jm"] # position of j-1 neighbor for each row (or -1 if no such neighbor)
-        pos_jp = tpl["pos_jp"] # position of j+1 neighbor for each row (or -1 if no such neighbor)
 
-        data = np.zeros_like(tpl["data"])
-        b = np.zeros(n_unknown, dtype=np.float64)
+        if bc_r_outer not in ("neumann0", "dirichlet_bath", "marshak_wall"):
+            raise ValueError("bc_r_outer must be 'neumann0', 'dirichlet_bath', or 'marshak_wall'.")
 
         E_left = self.E_left_drive(t)
         E_right = self.E_right_bath()
@@ -678,101 +843,91 @@ class SelfSimilarDiffusion2D:
         inv_Delta_t = 1.0 / dt_local  # 1/Δt
         Delta_z_sq = self.dz * self.dz  # (Δz)^2
 
-        for i in range(i0, i1 + 1):
-            base_row = (i - i0) * Nr
-            rows = base_row + np.arange(Nr)
+        # Five-point stencil on the unknown z-rows i0..i1, each array of shape (nzi, Nr):
+        # diagonal, the four off-diagonals (i-1, i+1, j-1, j+1) and the right-hand side.
+        unknown_rows = slice(i0, i1 + 1)
+        A_diag = inv_Delta_t + C_n[unknown_rows]  # Diagonal coefficient
+        RHS = E_n[unknown_rows] * inv_Delta_t + C_n[unknown_rows] * U_n[unknown_rows]  # RHS vector
+        off_im = np.zeros_like(A_diag)
+        off_ip = np.zeros_like(A_diag)
+        off_jm = np.zeros_like(A_diag)
+        off_jp = np.zeros_like(A_diag)
 
-            if marshak_boundary and i == 0:
-                # Apply Marshak boundary: foam with drive, gold with vacuum
-                mask_foam = self.r < self.R_foam
-                alpha_vec = 2.0 * D_z_face[0, :] / (self.c * self.dz)
-                
-                # Foam region: apply Marshak boundary with E_left_drive
-                data[pos_self[rows[mask_foam]]] = 1.0 + alpha_vec[mask_foam]
-                data[pos_ip[rows[mask_foam]]] = -alpha_vec[mask_foam]
-                b[rows[mask_foam]] = self.E_left_drive(t + dt_local)
-                
-                # Gold region: apply Marshak boundary with vacuum (E_vac = 0)
-                data[pos_self[rows[~mask_foam]]] = 1.0 + alpha_vec[~mask_foam]
-                data[pos_ip[rows[~mask_foam]]] = -alpha_vec[~mask_foam]
-                b[rows[~mask_foam]] = 0.0  # Vacuum boundary: E_vac = 0
-                continue
+        # With a Marshak boundary the first unknown row is the boundary row (filled at the end);
+        # the diffusion stencil applies to the rows from `first` on.
+        first = 1 if marshak_boundary else 0
+        i_first = i0 + first
 
-            A_diag = inv_Delta_t + C_n[i, :]  # Diagonal coefficient
-            RHS = E_n[i, :] * inv_Delta_t + C_n[i, :] * U_n[i, :]  # RHS vector
+        # z-diffusion: ∂E/∂z with finite volume discretization
+        D_z_imh = D_z_face[i_first - 1 : i1]  # D^n at z-face (i-1/2)
+        D_z_iph = D_z_face[i_first : i1 + 1]  # D^n at z-face (i+1/2)
+        A_diag[first:] += (D_z_imh + D_z_iph) / Delta_z_sq
+        off_ip[first:-1] = -D_z_iph[:-1] / Delta_z_sq
+        RHS[-1] += (D_z_iph[-1] / Delta_z_sq) * E_right
+        if marshak_boundary:
+            off_im[first:] = -D_z_imh / Delta_z_sq
+        else:
+            off_im[1:] = -D_z_imh[1:] / Delta_z_sq
+            RHS[0] += (D_z_imh[0] / Delta_z_sq) * E_left
 
-            # z-diffusion: ∂E/∂z with finite volume discretization
-            D_z_imh = D_z_face[i - 1, :]  # D^n at z-face (i-1/2)
-            D_z_iph = D_z_face[i, :]  # D^n at z-face (i+1/2)
-            A_diag += (D_z_imh + D_z_iph) / Delta_z_sq
+        # r-diffusion: cylindrical geometry, 1/r d/dr(r dE/dr)
+        if Nr > 1:
+            D_r = D_r_face[i_first : i1 + 1]  # D^n at all r-faces
 
-            if i < i1:
-                data[pos_ip[rows]] = -D_z_iph / Delta_z_sq
-            else:
-                RHS += (D_z_iph / Delta_z_sq) * E_right
+            # axis j=0: λ^r_{j+1/2} contribution
+            lambda_r_axis_n = lambda_r_axis * D_r[:, 0]
+            A_diag[first:, 0] += lambda_r_axis_n
+            off_jp[first:, 0] = -lambda_r_axis_n
 
-            if i > i0:
-                data[pos_im[rows]] = -D_z_imh / Delta_z_sq
-            else:
-                if not marshak_boundary:
-                    RHS += (D_z_imh / Delta_z_sq) * E_left
+            # interior j=1..Nr-2: λ^r_{j-1/2} and λ^r_{j+1/2}
+            if Nr > 2:
+                lambda_r_mh_n = lambda_r_mh[1:-1] * D_r[:, :-1]  # λ^r_{j-1/2}
+                lambda_r_ph_n = lambda_r_ph[1:-1] * D_r[:, 1:]  # λ^r_{j+1/2}
+                A_diag[first:, 1:-1] += lambda_r_mh_n + lambda_r_ph_n
+                off_jm[first:, 1:-1] = -lambda_r_mh_n
+                off_jp[first:, 1:-1] = -lambda_r_ph_n
 
-            # r-diffusion: cylindrical geometry, 1/r d/dr(r dE/dr)
-            if Nr > 1:
-                D_r_i = D_r_face[i, :]  # D^n at all r-faces for row i
+            # outer j=Nr-1: λ^r_{j-1/2} contribution
+            lambda_r_mh_outer_n = lambda_r_mh_outer * D_r[:, -1]
+            A_diag[first:, -1] += lambda_r_mh_outer_n
+            off_jm[first:, -1] = -lambda_r_mh_outer_n
+            if bc_r_outer == "dirichlet_bath":
+                lambda_r_ph_outer_n = lambda_r_ph_outer * D_r[:, -1]
+                A_diag[first:, -1] += lambda_r_ph_outer_n
+                RHS[first:, -1] += lambda_r_ph_outer_n * E_right
+            elif bc_r_outer == "marshak_wall":
+                # Marshak boundary at r=R: (1+α)E_{Nr-1} - α E_{Nr-2} = E_wall
+                alpha_r_marshak = 2.0 * D_r[:, -1] / (self.c * dr_outer + 1e-300)
+                off_im[first:, -1] = 0.0
+                off_ip[first:, -1] = 0.0
+                off_jm[first:, -1] = -alpha_r_marshak
+                A_diag[first:, -1] = 1.0 + alpha_r_marshak
+                RHS[first:, -1] = E_right
 
-                # axis j=0: λ^r_{j+1/2} contribution
-                lambda_r_axis_n = lambda_r_axis * D_r_i[0]
-                A_diag[0] += lambda_r_axis_n
-                data[pos_jp[rows[0]]] = -lambda_r_axis_n
+        if marshak_boundary:
+            # Apply Marshak boundary at z=0: foam with drive, gold with vacuum (E_vac = 0)
+            mask_foam = self.r < self.R_foam
+            alpha_vec = 2.0 * D_z_face[0, :] / (self.c * self.dz)
+            A_diag[0] = 1.0 + alpha_vec
+            off_ip[0] = -alpha_vec
+            RHS[0] = np.where(mask_foam, self.E_left_drive(t + dt_local), 0.0)
 
-                # interior j=1..Nr-2: λ^r_{j-1/2} and λ^r_{j+1/2}
-                if Nr > 2:
-                    j = np.arange(1, Nr - 1)
-                    lambda_r_mh_n = lambda_r_mh[j] * D_r_i[j - 1]  # λ^r_{j-1/2}
-                    lambda_r_ph_n = lambda_r_ph[j] * D_r_i[j]  # λ^r_{j+1/2}
-                    A_diag[j] += lambda_r_mh_n + lambda_r_ph_n
-                    data[pos_jm[rows[j]]] = -lambda_r_mh_n
-                    data[pos_jp[rows[j]]] = -lambda_r_ph_n
-
-                # outer j=Nr-1: λ^r_{j-1/2} contribution
-                lambda_r_mh_outer_n = lambda_r_mh_outer * D_r_i[-1]
-                A_diag[-1] += lambda_r_mh_outer_n
-                data[pos_jm[rows[-1]]] = -lambda_r_mh_outer_n
-                if bc_r_outer == "dirichlet_bath":
-                    lambda_r_ph_outer_n = lambda_r_ph_outer * D_r_i[-1]
-                    A_diag[-1] += lambda_r_ph_outer_n
-                    RHS[-1] += lambda_r_ph_outer_n * E_right
-                elif bc_r_outer == "neumann0":
-                    pass
-                elif bc_r_outer == "marshak_wall":
-                    # Marshak boundary at r=R: (1+α)E_{Nr-1} - α E_{Nr-2} = E_wall
-                    alpha_r_marshak = 2.0 * D_r_i[-1] / (self.c * dr_outer + 1e-300)
-                    outer_row = rows[-1]
-                    if pos_im[outer_row] >= 0:
-                        data[pos_im[outer_row]] = 0.0
-                    if pos_ip[outer_row] >= 0:
-                        data[pos_ip[outer_row]] = 0.0
-                    if pos_jp[outer_row] >= 0:
-                        data[pos_jp[outer_row]] = 0.0
-                    data[pos_jm[outer_row]] = -alpha_r_marshak
-                    A_diag[-1] = 1.0 + alpha_r_marshak
-                    RHS[-1] = E_right
-                else:
-                    raise ValueError("bc_r_outer must be 'neumann0', 'dirichlet_bath', or 'marshak_wall'.")
-
-            data[pos_self[rows]] = A_diag
-            b[rows] = RHS
-
-        matrix_A = csr_matrix((data, indices, indptr), shape=(n_unknown, n_unknown))
-
-        # Warm start for iterative solver (using E^n as initial guess)
-        x0_warm_start = E_n[i0 : i1 + 1, :].reshape(n_unknown)
+        stencil = (A_diag, off_im, off_ip, off_jm, off_jp)
+        b = RHS.ravel()
 
         # Solve linear system: matrix_A * E_np1_inner = b_rhs
         if self.linear_solver == "direct":
-            E_np1_inner = spsolve(matrix_A, b)
+            guess = np.maximum(E_n[unknown_rows], U_n[unknown_rows])
+            E_np1_inner = self._solve_direct(tpl, stencil, RHS, guess)
+        elif self.linear_solver == "reference":
+            data = self._csr_data(tpl, stencil)
+            E_np1_inner = spsolve(csr_matrix((data, indices, indptr), shape=(n_unknown, n_unknown)), b)
         else:
+            data = self._csr_data(tpl, stencil)
+            matrix_A = csr_matrix((data, indices, indptr), shape=(n_unknown, n_unknown))
+
+            # Warm start for iterative solver (using E^n as initial guess)
+            x0_warm_start = E_n[i0 : i1 + 1, :].reshape(n_unknown)
             # Jacobi preconditioner: M = diag(matrix_A)^{-1}
             diag_entries = data[pos_self]
             inv_diag = 1.0 / (diag_entries + 1e-300)
@@ -876,14 +1031,11 @@ class SelfSimilarDiffusion2D:
             
             t_next = t + dt_local
 
-            U_m = self.U_m_of_UR(self.UR)  # Material internal energy
-            T_m = (self.UR / self.a) ** 0.25  # Material temperature
-            T_R = (self.E / self.a) ** 0.25  # Radiation temperature
             if store_idx < len(times_to_store) and abs(t_next - times_to_store[store_idx]) < 0.5*dt_local:
                 stored_t.append(t_next)
-                stored_Um.append(U_m.copy())
-                stored_Tm.append(T_m.copy())
-                stored_TR.append(T_R.copy())
+                stored_Um.append(self.U_m_of_UR(self.UR))  # Material internal energy
+                stored_Tm.append((self.UR / self.a) ** 0.25)  # Material temperature
+                stored_TR.append((self.E / self.a) ** 0.25)  # Radiation temperature
                 store_idx += 1
 
             dt_new, dE, dU = update_dt_relchange(dt_local, self.E, Eold, self.UR, URold, dtfac=dtfac, dtmax=dtmax)
