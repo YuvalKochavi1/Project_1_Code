@@ -58,7 +58,7 @@ def load_time_temp(csv_path):
     return np.array(t), np.array(T)
 
 kind_of_D_face = "arithmetic"  # "harmonic", "arithmetic", "geometric"
-Material = os.getenv("PHYSICS_MATERIAL", "C8H8")  # "SiO2", "C11H16Pb0.3852", "C6H12", "C6H12Cu0.394", "Ta2O5", "Si_Moore", "C8H7Cl", "C15H20O6", "C15H20O6Au0.172", "C8H8"
+Material = os.getenv("PHYSICS_MATERIAL", "SiO2_Xu")  # "SiO2", "C11H16Pb0.3852", "C6H12", "C6H12Cu0.394", "SiO2_Xu", "Ta2O5", "Si_Moore", "C8H7Cl", "C15H20O6", "C15H20O6Au0.172", "C8H8"
 Flattop_condition = True  # True or False, whether to use flat-top temperature profile or not
 
 if Material == "SiO2":
@@ -121,6 +121,21 @@ elif Material == "C6H12Cu0.394":
     csv_path = article_temperature_path("T_drive.csv")
     t_array_TD, T_array_TD = load_time_temp(csv_path)
     #lambda_ross = 0.098 # Rosseland mean free path (cm) at maximum temperature (1.6 Hev)
+
+if Material == "SiO2_Xu":
+    Experiment = "Xu"
+    # self similarity model fudge factors - Foam (the first article and the first part of the second article)
+    f = 8.77 * 10**13          # fudge factor for sigma (new model) [erg/g]
+    g = 1 / 9175      
+    alpha = 3.53     # opacity exponent
+    beta = 1.1       # beta exponent
+    lambda_param = 0.75
+    mu = 0.09
+    rho = 0.05   # initial density (g/cm^3)
+    R_cm = 0.03     # radius of the foam cylinder (cm) - The diameter is 2 mm
+    csv_path = article_temperature_path("T_drive.csv")
+    t_array_TD, T_array_TD = load_time_temp(csv_path)
+    #lambda_ross = ??? # Rosseland mean free path (cm) at maximum temperature
 
 elif Material == "Ta2O5":
     Experiment = "Back"
@@ -336,6 +351,9 @@ elif Material == "C11H16Pb0.3852":
     Nz = 500
 elif Material == "C6H12" or Material == "C6H12Cu0.394":
     L = 0.05    # cm
+    Nz = 500
+elif Material == "SiO2_Xu":
+    L = 0.05    # cm - the foam sample is 300 um thick
     Nz = 500
 elif Material == "Ta2O5":
     L = 0.2      

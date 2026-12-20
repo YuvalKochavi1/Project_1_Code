@@ -445,7 +445,110 @@ def compare_with_article_2_exp2_Xu(times_to_store):
         plot_temperature_heatmap_2D(bessel_data, analytic_positions_ablation_varying_rho,
                         Ts_2D, times_to_store, times_ns=[1.0, 2.0, 2.5],
                         ablation=True)
-        
+
+
+def compare_with_Xu_SiO2(times_to_store, foam_thickness_cm=0.03):
+    """Xu SiO2 foam (300 um) experiment: front position, temperatures and rear-side breakout flux."""
+    from radiation_flux import compute_flux_at_position
+
+    lam_eff_power = 5
+    front_series = compute_standard_analytic_front_series(times_to_store, lam_eff_power=lam_eff_power)
+    analytic_positions_marshak = front_series["analytic_positions_marshak"]
+    analytic_positions_gold_loss = front_series["analytic_positions_gold_loss"]
+    analytic_positions_2D = front_series["analytic_positions_2D"]
+    analytic_positions_2D_lam_eff = front_series["analytic_positions_2D_lam_eff"]
+    analytic_positions_no_marshak = front_series["analytic_positions_no_marshak"]
+    Ts_1D = front_series["Ts_1D"]
+    Ts_2D = front_series["Ts_2D"]
+    Ts_2D_lam_eff = front_series["Ts_2D_lam_eff"]
+    analytic_positions_n_1 = analytic_wave_front_dispatch(times_to_store,use_seconds=True,mode="marshak_ablation",vary_rho=True, wall_material='Gold', lam_eff = True, power=1)[0]
+
+    # --- front position ---
+    plt.figure(figsize=(8, 6))
+    plot_standard_front_analytic_models(
+        times_to_store,
+        analytic_positions_marshak=analytic_positions_marshak,
+        analytic_positions_gold_loss=analytic_positions_gold_loss,
+        analytic_positions_2D=analytic_positions_2D,
+        analytic_positions_no_marshak=analytic_positions_no_marshak,
+        analytic_positions_2D_lam_eff=analytic_positions_2D_lam_eff,
+        lam_eff_power=lam_eff_power,
+    )
+    plt.plot(times_to_store, analytic_positions_n_1, linestyle="--", color="purple", label=r"Transport correction (n = 1)")
+    plot_csv_errorbars([
+        {"path": article_front_path("exp_SiO2_420.csv"), "y_scale": 10, "xerr_rel": 0.1, "yerr_rel": 0.1, "label": "Expt. breakout (420 eV)", "color": "black"},
+        {"path": article_front_path("exp_SiO2_210.csv"), "y_scale": 10, "xerr_rel": 0.1, "yerr_rel": 0.1, "label": "Expt. breakout (210 eV)", "color": "blue"},
+    ])
+    plt.xlabel(r"$t$ [ns]", fontsize=18)
+    plt.ylabel(r"$x_F$ [cm]", fontsize=18)
+    plt.xlim(0, times_to_store[-1])
+    plt.xlim(0, 1.5)
+    plt.ylim(0, 0.08)
+    plt.grid(True)
+    plt.legend()
+    plt.tight_layout()
+    save_figure("front_position - compare Xu SiO2.png", model1_5=True)
+
+    # --- temperatures ---
+    plt.figure(figsize=(8, 6))
+    plot_standard_surface_temperature_models(times_to_store, Ts_1D=Ts_1D, Ts_2D=Ts_2D)
+    plot_csv_curves([
+        {"path": article_temperature_path("T_drive.csv"), "y_scale": 100, "linestyle": "--", "label": r"$T_D$", "color": "green"},
+    ])
+    plt.xlabel(r"$t$ [ns]", fontsize=18)
+    plt.ylabel(r"$T$ [heV]", fontsize=18)
+    plt.xlim(0, times_to_store[-1])
+    plt.grid(True)
+    plt.legend()
+    plt.tight_layout()
+    save_figure("Temperatures - compare Xu SiO2.png", model1_5=True)
+
+    # --- rear-side breakout flux (each curve normalised to its own peak) ---
+    model_runs = [
+        ("Marshak BC", analytic_positions_marshak, Ts_1D, "blue"),
+        ("2D (ablation, varying rho)", analytic_positions_2D, Ts_2D, "red"),
+        (r"2D + $\lambda_{\rm eff}$", analytic_positions_2D_lam_eff, Ts_2D_lam_eff, "purple"),
+    ]
+    plt.figure(figsize=(8, 6))
+    flux_series = {"time_ns": np.asarray(times_to_store)}
+    for label, xF, Ts, color in model_runs:
+        if xF is None or Ts is None:
+            continue
+        res = compute_flux_at_position(foam_thickness_cm, times_to_store, np.asarray(xF), np.asarray(Ts))
+        flux = res["flux_raw"]
+        peak = np.max(flux)
+        flux_norm = flux / peak if peak > 0 else flux
+        plt.plot(times_to_store, flux_norm, linestyle="--", color=color, label=label)
+        flux_series[label] = flux_norm
+        if res["t_arrival"] is not None:
+            print(f"[Xu SiO2] {label}: front reaches {foam_thickness_cm*1e4:.0f} um at t = {res['t_arrival']:.3f} ns")
+    plot_csv_curves([
+        {"path": article_front_path("breakout_420.csv"), "linestyle": "-", "label": "Expt. (420 eV channel)", "color": "black"},
+        {"path": article_front_path("breakout_210.csv"), "linestyle": "-", "label": "Expt. (210 eV channel)", "color": "black"},
+    ])
+    plt.xlabel(r"$t$ [ns]", fontsize=18)
+    plt.ylabel(r"normalised flux", fontsize=18)
+    plt.xlim(0, times_to_store[-1])
+    plt.ylim(0, 1.1)
+    plt.grid(True)
+    plt.legend()
+    plt.tight_layout()
+    save_figure("breakout flux - compare Xu SiO2.png", model1_5=True)
+
+    export_analytic_positions_csv(
+        times_to_store,
+        {
+            "front_position": {
+                "Marshak": analytic_positions_marshak,
+                "Ablation with varying rho": analytic_positions_2D,
+                "2D effects + lam_eff": analytic_positions_2D_lam_eff,
+                "No Marshak": analytic_positions_no_marshak,
+            }
+        },
+        output_csv_path=DATA_DIR / "1.5 model" / "analytic_positions.csv",
+    )
+    save_series_csv(DATA_DIR / "1.5 model" / "breakout_flux.csv", flux_series)
+
 
 def compare_with_article_2_exp3_13a(times_to_store):
     front_series = compute_standard_analytic_front_series(times_to_store, lam_eff_power=1)
@@ -1546,6 +1649,9 @@ def compare_for_material():
     elif Material == "C6H12" or Material == "C6H12Cu0.394":
         times_to_store = np.linspace(0.01, 2, 1000)
         compare_with_article_2_exp2_Xu(times_to_store)
+    elif Material == "SiO2_Xu":
+        times_to_store = np.linspace(0.01, 2.75, 1000)  # drive CSV ends at ~2.79 ns
+        compare_with_Xu_SiO2(times_to_store)
     elif Material == "Ta2O5":
         times_to_store = np.linspace(0.01, 3, 1000)
         compare_with_article_2_exp3_13a(times_to_store)

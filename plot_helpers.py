@@ -46,11 +46,17 @@ def plot_csv_series(path, *, y_scale=1, label=None, **plot_kwargs):
     plt.plot(x_vals, y_vals / y_scale, label=label, **plot_kwargs)
 
 
-def plot_csv_errorbar(path, *, y_scale=1.0, label=None, xerr=None, yerr=None, **errorbar_kwargs):
+def plot_csv_errorbar(path, *, y_scale=1.0, label=None, xerr=None, yerr=None, xerr_rel=None, yerr_rel=None, **errorbar_kwargs):
+    """xerr/yerr are absolute; xerr_rel/yerr_rel are fractions of each point's value (0.1 = 10%) and override them."""
     x_vals, y_vals = read_xy_csv(path)
+    y_plot = np.asarray(y_vals, dtype=float) / y_scale
+    if xerr_rel is not None:
+        xerr = xerr_rel * np.abs(np.asarray(x_vals, dtype=float))
+    if yerr_rel is not None:
+        yerr = yerr_rel * np.abs(y_plot)
     plt.errorbar(
         x_vals,
-        y_vals / y_scale,
+        y_plot,
         xerr=xerr,
         yerr=yerr,
         label=label,
@@ -79,6 +85,8 @@ def plot_csv_errorbars(errorbar_specs):
             label=spec.get("label"),
             xerr=spec.get("xerr"),
             yerr=spec.get("yerr"),
+            xerr_rel=spec.get("xerr_rel"),
+            yerr_rel=spec.get("yerr_rel"),
             fmt=spec.get("fmt", "o"),
             capsize=spec.get("capsize", 4),
             elinewidth=spec.get("elinewidth", 1.5),
@@ -97,7 +105,9 @@ def plot_standard_front_analytic_models(
     analytic_positions_gold_loss=None,
     analytic_positions_ablation_const_rho=None,
     wall_material = 'Gold',
+    lam_eff_power=None,
 ):
+    lam_eff_label = "Transport correction" if lam_eff_power is None else fr"Transport correction ($n={lam_eff_power:g}$)"
     plot_analytic_if_available(
         times_to_store,
         analytic_positions_no_marshak,
@@ -131,7 +141,7 @@ def plot_standard_front_analytic_models(
         _smooth_tail_from_time(times_to_store, analytic_positions_2D_lam_eff, start_time_ns=3.5, window=11)
         if Material == "SiO2_copper"
         else analytic_positions_2D_lam_eff,
-        label=fr"Transport correction",
+        label=lam_eff_label,
         linestyle="-",
         color='red',
     )
