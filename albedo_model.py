@@ -60,7 +60,14 @@ class AlbedoModel:
         dE_wall_array = WallLossModel.E_wall_array_dt(t_sec, dt_sec, t_heat, T_s, xF, flat_top_profile=Flattop_condition, wall=wall_material)
         sigma_SB_hev = a_hev * 3e10 / 4.0
         wall_flux_rate = dE_wall_array / dt_sec
-        T_s_array = np.full_like(wall_flux_rate, T_s)
+        if Flattop_condition:
+            T_s_array = np.full_like(wall_flux_rate, T_s)
+        else:
+            # same local Henyey temperature that E_wall_array_dt uses for the wall loss, so the
+            # incident flux and the loss in a(z) see the same T(z) (zero at and beyond the front)
+            exponent = 1.0 / (4.0 + alpha - beta)
+            T_s_array = np.where(z < xF, T_s * np.clip(1.0 - z / xF, 0.0, None) ** exponent, 0.0) if xF > 0 \
+                else np.zeros_like(wall_flux_rate)
         F_in = sigma_SB_hev * (T_s_array ** 4.0) + 0.5* wall_flux_rate
         F_out = sigma_SB_hev * (T_s_array ** 4.0) - 0.5 * wall_flux_rate
         if abs(t_sec - 3.8e-9) < 0.1e-9:

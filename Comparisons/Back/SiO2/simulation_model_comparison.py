@@ -618,8 +618,8 @@ def plot_all_coatings_front_surface_at_time(configs, requested_time_ns=COMBINED_
             )
             
             plt.plot(
-                10*model_data["flattop"][chosen_time_ns]["r_cm"],
-                10*model_data["flattop"][chosen_time_ns]["z_F_radial_cm"], #+ offset,
+                10*model_data["regular"][chosen_time_ns]["r_cm"],
+                10*model_data["regular"][chosen_time_ns]["z_F_radial_cm"], #+ offset,
                 color=color,
                 linestyle="-",
                 linewidth=2.2,
