@@ -21,17 +21,20 @@ J- = c E_bath / 4 and A = 0 by construction.
 
 No simulation is run here. Two sources of saved output are used:
 
-  a(z) at 1, 2, 2.5 ns, all sleeves: the temperature maps the pipeline already saved,
-      Data_new/Back/SiO2/2D_simulation/temperature_maps_gouraud/Tmap_<t>ns_<sleeve>.csv
+  a(z) at the case snapshot times (SiO2: 1, 2, 2.5 ns; SiO2_low_energy: 5, 8, 11 ns), all sleeves:
+      the temperature maps the pipeline already saved, Data_new/Back/<case>/2D_simulation/temperature_maps_gouraud/Tmap_<t>ns_<sleeve>.csv
       (material temperature Tm on the full grid). With only Tm saved, the flux is taken at the last
       foam face (r = R - dr_foam/2) instead of the 2 um face into the wall: there the Tm/T_R difference
       is negligible (checked on the Be run: |a_Tm - a_TR| <= 0.003), while across the 2 um wall face
       it is not. Same flux to within the half foam cell in between.
-  A(t), Gold and Be: full saved runs with T_R (see FULL_FIELD_RUNS), at the interface face.
-      No full Copper run is saved, so Copper's A(t) is only the three Tmap snapshot values (markers).
+  A(t): full saved runs with T_R (see CASES[...]["full_runs"]), at the interface face. SiO2 has
+      Gold and Be; no Copper run survives, so Copper's A(t) is only the three Tmap values (markers).
+      SiO2_low_energy has all three.
 
 Usage (from the repo root):
-    .venv\\Scripts\\python.exe 2D_simulation\\simulation_2d_albedo.py
+    .venv\\Scripts\\python.exe 2D_simulation\\simulation_2d_albedo.py                   (SiO2)
+    .venv\\Scripts\\python.exe 2D_simulation\\simulation_2d_albedo.py SiO2_low_energy
+    .venv\\Scripts\\python.exe 2D_simulation\\simulation_2d_albedo.py Ta2O5                (Gold and Be only)
 """
 
 from pathlib import Path
@@ -49,8 +52,11 @@ import matplotlib.pyplot as plt
 
 SERIF_RC = {"font.family": "serif", "mathtext.fontset": "dejavuserif"}
 
-# The model (model_main -> parameters) reads the case from this env var at import time.
-os.environ["PHYSICS_MATERIAL"] = "SiO2"
+# Case: first command-line argument (SiO2, SiO2_low_energy or Ta2O5), default SiO2. The model
+# (model_main -> parameters) reads the case from PHYSICS_MATERIAL at import time, so set it first.
+MATERIAL = os.environ.get("ALBEDO_MATERIAL") or (
+    sys.argv[1] if __name__ == "__main__" and len(sys.argv) > 1 else "SiO2")
+os.environ["PHYSICS_MATERIAL"] = MATERIAL
 
 THIS_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = THIS_DIR.parent
@@ -62,31 +68,85 @@ from csv_helpers import ensure_dir, save_figure_to_path, save_series_csv
 from simulation_2d_core import K_per_Hev
 import simulation_2d_pipeline as pipeline
 
-MATERIAL = "SiO2"
-EXPERIMENT = "Back"
-SLEEVES = ("Gold", "Copper", "Be")
-SNAPSHOT_TIMES_NS = (1.0, 2.0, 2.5)  # same as heatmap_times for SiO2 in simulation_2d_pipeline
+RUN_NPZ = Path("2D") / "run_outputs.npz"  # relative to DATA_DIR
+
+# Per case:
+#   snapshot_times: Tmap times for a(z) (heatmap_times in simulation_2d_pipeline)
+#   tmap_grid:      (Nz, Nr_foam) of the saved Tmap CSVs
+#   full_runs:      saved full-field runs used for A(t). Every run_default_pipeline call overwrites
+#                   <case>/2D/run_outputs.npz, so older sleeves are only in git history. Each one was
+#                   identified by its final foam/wall energies against
+#                   2D_simulation/energy_comparison/simulated_energy_vs_time_<wall>.csv.
+#   model_power, model_lam_eff: as in the comparison.py function for the case (marshak_wall_loss).
+CASES = {
+    "SiO2": {
+        "experiment": "Back",
+        "snapshot_times": (1.0, 2.0, 2.5),
+        "tmap_grid": (550, 550),
+        # Be:   file on disk (Dec 2026, 550x550): 17.17 / 27.61 hJ at 3 ns, exact match
+        # Gold: git e815a83 (2026-10-16, 450x450): 27.43 / 6.07 hJ vs 27.46 / 6.08 in the CSV
+        # No Copper field run survives (e815a83 is the Gold run, not Copper): Copper gets only the
+        # three Tmap snapshot values on A(t).
+        "full_runs": {
+            "Be": {"Nz": 550, "Nr_foam": 550},
+            "Gold": {"git": "e815a83", "Nz": 450, "Nr_foam": 450},
+        },
+        "model_power": {"Gold": 2.0, "Copper": 1.6, "Be": 1.1},
+        "model_lam_eff": True,
+        "model_times": np.round(np.arange(0.05, 3.0001, 0.01), 4),
+    },
+    "SiO2_low_energy": {
+        "experiment": "Back",
+        "snapshot_times": (5.0, 8.0, 11.0),
+        "tmap_grid": (320, 320),
+        # all 320x320, final foam / wall energy (hJ) exact match with the CSVs:
+        #   Copper: file on disk (git 0e162af), 8.529 / 2.795 at 14.994 ns
+        #   Be:     git 16a126e, 8.389 / 4.511 at 14.999 ns
+        #   Gold:   git 938aa92, 8.607 / 1.459 at 15.000 ns
+        "full_runs": {
+            "Copper": {"Nz": 320, "Nr_foam": 320},
+            "Be": {"git": "16a126e", "Nz": 320, "Nr_foam": 320},
+            "Gold": {"git": "938aa92", "Nz": 320, "Nr_foam": 320},
+        },
+        "model_power": {"Gold": 4.0, "Copper": 4.0, "Be": 4.0},
+        "model_lam_eff": False,
+        "model_times": np.round(np.arange(0.05, 15.0001, 0.02), 4),
+    },
+    "Ta2O5": {
+        "experiment": "Back",
+        "sleeves": ("Gold", "Be"),
+        "snapshot_times": (1.0, 2.0, 2.5),
+        "tmap_grid": (550, 550),
+        # Be: file on disk (= git 43eef4d, 550x550), 6.866 / 14.106 hJ at 3 ns, exact match.
+        # Gold: no full run matches the Gold CSV (9.559 / 3.990 hJ); the closest, git d3ada70
+        # (150x150, May 2026), is 1-3% off and from older code. Gold gets the Tmap snapshots only.
+        "full_runs": {
+            "Be": {"Nz": 550, "Nr_foam": 550},
+        },
+        # comparison.compare_with_article_2_exp3_13a: Be marshak_wall_loss, lam_eff=True, power=1
+        "model_power": {"Gold": 1.0, "Be": 10},
+        "model_lam_eff": True,
+        "model_times": np.round(np.arange(0.05, 3.0001, 0.01), 4),
+    },
+}
+if MATERIAL not in CASES:
+    raise SystemExit(f"Unknown case {MATERIAL!r}; choose one of {sorted(CASES)}")
+CASE = CASES[MATERIAL]
+
+EXPERIMENT = CASE["experiment"]
+SLEEVES = CASE.get("sleeves", ("Gold", "Copper", "Be"))
+SNAPSHOT_TIMES_NS = CASE["snapshot_times"]
+TMAP_GRID = CASE["tmap_grid"]
 
 DATA_DIR = PROJECT_ROOT / "Data_new" / EXPERIMENT / MATERIAL
 ALBEDO_DATA_DIR = DATA_DIR / "2D_simulation" / "albedo"
 TMAP_DIR = DATA_DIR / "2D_simulation" / "temperature_maps_gouraud"
 ALBEDO_FIG_DIR = PROJECT_ROOT / "Figures_new" / EXPERIMENT / MATERIAL / "2D_simulation" / "albedo"
 
-# Existing full-field runs used instead of rerunning. Every run_default_pipeline call overwrites
-# Data_new/Back/SiO2/2D/run_outputs.npz, so older sleeves are only in git history. Identified by their
-# foam/wall energies at 3 ns against 2D_simulation/energy_comparison/simulated_energy_vs_time_<wall>.csv:
-#   Be:   current file (Dec 2026, 550x550): 17.17 / 27.61 hJ, exact match
-#   Gold: git e815a83 (2026-10-16, 450x450): 27.43 / 6.07 hJ vs 27.46 / 6.08 in the CSV
-# No Copper field run survives, so Copper has no A(t); its a(z) comes from the saved Tmap CSVs.
-FULL_FIELD_RUNS = {
-    "Be": {"path": DATA_DIR / "2D" / "run_outputs.npz", "Nz": 550, "Nr_foam": 550},
-    "Gold": {"git": "e815a83", "path": DATA_DIR / "2D" / "run_outputs.npz", "Nz": 450, "Nr_foam": 450},
-    # Do not add Copper here: e815a83 holds the Gold run, not a Copper one.
-}
-
-# Model settings as in comparison.Back_SiO2 (marshak_wall_loss, lam_eff=True, power n per wall).
-MODEL_POWER = {"Gold": 2.0, "Copper": 1.7, "Be": 1.8}
-MODEL_TIMES_NS = np.round(np.arange(0.05, 3.0001, 0.01), 4)
+FULL_FIELD_RUNS = {sl: {**spec, "path": DATA_DIR / RUN_NPZ} for sl, spec in CASE["full_runs"].items()}
+MODEL_POWER = CASE["model_power"]
+MODEL_LAM_EFF = CASE["model_lam_eff"]
+MODEL_TIMES_NS = CASE["model_times"]
 
 SLEEVE_COLORS = {"Gold": "#c9a227", "Copper": "#b04a1f", "Be": "#3b6fb6"}
 TIME_STYLES = ("-", "--", ":")
@@ -104,11 +164,11 @@ def compact_path(sleeve: str) -> Path:
 # ---------------------------------------------------------------------------
 # Simulation set-up
 # ---------------------------------------------------------------------------
-def make_sim(sleeve: str, Nz: int = 550, Nr_foam: int = 550):
-    """create_simulation for SiO2 with the given sleeve and grid.
+def make_sim(sleeve: str, Nz: int = TMAP_GRID[0], Nr_foam: int = TMAP_GRID[1]):
+    """create_simulation for the case material with the given sleeve and grid.
 
     create_simulation reads the drive file from the module-level Material/Experiment of
-    simulation_2d_pipeline (not from its `material` argument), so point those at SiO2 first.
+    simulation_2d_pipeline (not from its `material` argument), so point those at the case first.
     """
     old = (pipeline.Material, pipeline.Experiment)
     pipeline.Material, pipeline.Experiment = MATERIAL, EXPERIMENT
@@ -186,7 +246,7 @@ def load_compact(sleeve: str):
 
 def sim_for(sleeve: str, data):
     """The simulation object matching the grid the compact data was saved on."""
-    return make_sim(sleeve, Nz=int(data.get("Nz", 550)), Nr_foam=int(data.get("Nr_foam", 550)))
+    return make_sim(sleeve, Nz=int(data.get("Nz", TMAP_GRID[0])), Nr_foam=int(data.get("Nr_foam", TMAP_GRID[1])))
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +409,7 @@ def model_albedo_profiles(sleeve: str, times_ns=SNAPSHOT_TIMES_NS):
     try:
         out = model_main.analytic_wave_front_dispatch(
             MODEL_TIMES_NS, use_seconds=True, mode="marshak_wall_loss", vary_rho=False,
-            wall_material=sleeve, lam_eff=True, power=MODEL_POWER[sleeve],
+            wall_material=sleeve, lam_eff=MODEL_LAM_EFF, power=MODEL_POWER[sleeve],
         )
     finally:
         csv_helpers.save_figure = saved
@@ -412,9 +472,10 @@ def make_outputs(sleeves=SLEEVES):
             "P_interface_over_dEdt_plus_leak": ratio,
         })
         late = t_ns > 0.5
-        print(f"{sleeve}: A_sim(1, 2, 2.5, 3 ns) = "
-              + ", ".join(f"{res['A_avg'][_nearest_index(res['t'], s)]:.3f}" for s in (1.0, 2.0, 2.5, 3.0))
-              + f"; leak/P_interface at 2.5 ns: {res['P_out'][_nearest_index(res['t'], 2.5)] / res['P_wall'][_nearest_index(res['t'], 2.5)]:.2f}"
+        report_t = (*SNAPSHOT_TIMES_NS, round(float(t_ns[-1]), 1))
+        print(f"{sleeve}: A_sim({', '.join(f'{x:g}' for x in report_t)} ns) = "
+              + ", ".join(f"{res['A_avg'][_nearest_index(res['t'], s)]:.3f}" for s in report_t)
+              + f"; leak/P_interface at {SNAPSHOT_TIMES_NS[-1]:g} ns: {res['P_out'][_nearest_index(res['t'], SNAPSHOT_TIMES_NS[-1])] / res['P_wall'][_nearest_index(res['t'], SNAPSHOT_TIMES_NS[-1])]:.2f}"
               + f"; P_interface / (dE_wall/dt + leak) for t>0.5 ns: median {np.nanmedian(ratio[late]):.3f},"
               f" range {np.nanmin(ratio[late]):.3f}-{np.nanmax(ratio[late]):.3f}")
 
@@ -448,8 +509,8 @@ def make_outputs(sleeves=SLEEVES):
                 "T_face_eV": prof["T_face_eV"],
             })
             # cross-check against the interface-face value from the full run, where one exists for the
-            # same run (Be: the saved full run and the Tmap CSVs come from the same 550x550 run)
-            if sleeve in results and sleeve == "Be":
+            # run on the same grid (e.g. SiO2 Be: the saved full run and the Tmaps are the same 550x550 run)
+            if sleeve in results and results[sleeve]["a_local"].shape[1] == prof["a_local"].size:
                 k = _nearest_index(results[sleeve]["t"], t_snap)
                 d = np.abs(prof["a_local"] - results[sleeve]["a_local"][k])
                 print(f"  {sleeve} {t_snap} ns: Tmap (foam face) vs full run (wall face): "
@@ -498,7 +559,7 @@ def make_outputs(sleeves=SLEEVES):
         "a_model_plain_mean": [_plain_mean(model[sl][t]) for sl in profiles for t in profiles[sl]],
     })
     axes[0][0].set_ylabel(r"local albedo $a(z)=J_-/J_+$ at $r=R$")
-    fig.legend(handles=_az_legend_handles("Copper"), loc="lower center", ncol=5, fontsize=9, frameon=False)
+    fig.legend(handles=_az_legend_handles(SLEEVES[0]), loc="lower center", ncol=5, fontsize=9, frameon=False)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     save_figure_to_path(ALBEDO_FIG_DIR / "albedo_vs_z.png", dpi=200)
     plt.close(fig)

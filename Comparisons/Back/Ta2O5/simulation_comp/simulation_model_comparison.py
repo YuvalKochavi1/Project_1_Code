@@ -3,6 +3,7 @@
 This script writes one set of figures to `Be/` and one set to `Gold/`.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -11,11 +12,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# Ensure project root is importable when run from this folder
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+# Ensure project root is importable when run from this folder (found by parameters.py, so moving
+# this script to another depth doesn't break it)
+PROJECT_ROOT = next(p for p in Path(__file__).resolve().parents if (p / "parameters.py").is_file())
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# parameters.py picks the material block (L, R_cm, ...) at import time from this env var;
+# assigning _parameters.Material afterwards does not re-run it.
+os.environ["PHYSICS_MATERIAL"] = "Ta2O5"
 import parameters as _parameters
 
 _parameters.Material = "Ta2O5"
