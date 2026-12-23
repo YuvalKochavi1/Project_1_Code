@@ -51,6 +51,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 SERIF_RC = {"font.family": "serif", "mathtext.fontset": "dejavuserif"}
+# LaTeX serif (Computer Modern), as in the paper's other figures; used for albedo_vs_time.png
+LATEX_RC = {"font.family": "serif", "text.usetex": True, "font.size": 14, "axes.labelsize": 16}
 
 # Case: first command-line argument (SiO2, SiO2_low_energy or Ta2O5), default SiO2. The model
 # (model_main -> parameters) reads the case from PHYSICS_MATERIAL at import time, so set it first.
@@ -91,7 +93,8 @@ CASES = {
             "Be": {"Nz": 550, "Nr_foam": 550},
             "Gold": {"git": "e815a83", "Nz": 450, "Nr_foam": 450},
         },
-        "model_power": {"Gold": 2.0, "Copper": 1.6, "Be": 1.1},
+        # "model_power": {"Gold": 2.0, "Copper": 1.6, "Be": 1.1},
+        "model_power": {"Gold": 10, "Copper": 10, "Be": 10},
         "model_lam_eff": True,
         "model_times": np.round(np.arange(0.05, 3.0001, 0.01), 4),
     },
@@ -445,6 +448,40 @@ def _albedo_ylim(ax, arrays=None):
     ax.set_ylim(0.0, 1.02)
 
 
+MODEL_SMOOTH_SPAN = 5  # points in the LOESS window, same as comparison.plot_albedo_z0_vs_time
+
+
+def _loess_smooth(x_vals, y_vals, span=MODEL_SMOOTH_SPAN):
+    """Local linear smoother with tricube weights (copied from comparison.plot_albedo_z0_vs_time)."""
+    x_vals = np.asarray(x_vals, dtype=float)
+    y_vals = np.asarray(y_vals, dtype=float)
+    n = x_vals.size
+    if n == 0:
+        return y_vals
+    span = int(max(3, min(span, n)))
+    y_smooth = np.full(n, np.nan, dtype=float)
+    for i in range(n):
+        left = max(0, i - span // 2)
+        right = min(n, left + span)
+        left = max(0, right - span)
+        xw, yw = x_vals[left:right], y_vals[left:right]
+        valid = np.isfinite(yw)
+        if np.count_nonzero(valid) < 2:
+            y_smooth[i] = y_vals[i] if np.isfinite(y_vals[i]) else 0.0
+            continue
+        xw, yw = xw[valid], yw[valid]
+        d = np.abs(xw - x_vals[i])
+        dmax = np.max(d)
+        if dmax <= 0:
+            y_smooth[i] = np.mean(yw)
+            continue
+        w = (1.0 - (d / dmax) ** 3) ** 3
+        X = np.column_stack((np.ones_like(xw), xw))
+        beta, *_ = np.linalg.lstsq(X * w[:, None], yw * w, rcond=None)
+        y_smooth[i] = beta[0] + beta[1] * x_vals[i]
+    return y_smooth
+
+
 def make_outputs(sleeves=SLEEVES):
     plt.rcParams.update(SERIF_RC)
     ensure_dir(ALBEDO_FIG_DIR)
@@ -484,8 +521,10 @@ def make_outputs(sleeves=SLEEVES):
     for sleeve in sleeves:
         model[sleeve], model_series[sleeve] = model_albedo_profiles(sleeve)
         ms = model_series[sleeve]
+        ms["avg_albedo_smooth"] = _loess_smooth(ms["t_ns"], ms["avg_albedo"])
         save_series_csv(ALBEDO_DATA_DIR / f"model_albedo_vs_time_{sleeve}.csv", {
-            "time_ns": ms["t_ns"], "avg_albedo": ms["avg_albedo"], "albedo_used_in_eps": ms["albedo_used"],
+            "time_ns": ms["t_ns"], "avg_albedo": ms["avg_albedo"], "avg_albedo_smooth": ms["avg_albedo_smooth"],
+            "albedo_used_in_eps": ms["albedo_used"],
         })
         for t_snap, mp in model[sleeve].items():
             save_series_csv(ALBEDO_DATA_DIR / f"model_albedo_vs_z_{sleeve}_t{t_snap:.1f}ns.csv", {
@@ -522,28 +561,31 @@ def make_outputs(sleeves=SLEEVES):
 
     # Figure 1: heated-length albedo vs time, simulation (solid) and model (dashed). Sleeves without a
     # saved full run (Copper) get only the three Tmap snapshot values as markers.
-    fig, ax = plt.subplots(figsize=(6.4, 4.4))
-    for sleeve in sleeves:
-        color = SLEEVE_COLORS.get(sleeve)
-        if sleeve in results:
-            res = results[sleeve]
-            ax.plot(res["t"] * 1e9, res["A_avg"], color=color, lw=2, label=f"{sleeve}, simulation")
-        else:
-            ts = list(profiles[sleeve])
-            ax.plot(ts, [profiles[sleeve][t]["A_avg"] for t in ts], ls="none", marker="o", ms=7,
-                    color=color, label=f"{sleeve}, simulation (snapshots)")
-        ms = model_series[sleeve]
-        ax.plot(ms["t_ns"], ms["avg_albedo"], color=color, lw=2, ls="--",
-                label=f"{sleeve}, model (n = {MODEL_POWER[sleeve]:g})")
-    ax.set_xlabel("t [ns]")
-    ax.set_ylabel(r"heated-length albedo $A(t)$")
-    ax.set_title(f"{MATERIAL}: wall albedo, simulation vs model (negative set to 0)", fontsize=11)
-    _albedo_ylim(ax)
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=9)
-    fig.tight_layout()
-    save_figure_to_path(ALBEDO_FIG_DIR / "albedo_vs_time.png", dpi=200)
-    plt.close(fig)
+    with plt.rc_context(LATEX_RC):
+        fig, ax = plt.subplots(figsize=(6.4, 4.4))
+        for sleeve in sleeves:
+            color = SLEEVE_COLORS.get(sleeve)
+            if sleeve in results:
+                res = results[sleeve]
+                ax.plot(res["t"] * 1e9, res["A_avg"], color=color, lw=2, label=f"{sleeve}, simulation")
+            else:
+                ts = list(profiles[sleeve])
+                ax.plot(ts, [profiles[sleeve][t]["A_avg"] for t in ts], ls="none", marker="o", ms=7,
+                        color=color, label=f"{sleeve}, simulation (snapshots)")
+            ms = model_series[sleeve]
+            # model: raw avg_albedo faint and thin, LOESS-smoothed curve on top (as in plot_albedo_z0_vs_time)
+            ax.plot(ms["t_ns"], ms["avg_albedo"], color=color, lw=1.0, ls="-", alpha=0.35)
+            ax.plot(ms["t_ns"], ms["avg_albedo_smooth"], color=color, lw=2, ls="--",
+                    label=f"{sleeve}, model")
+        ax.set_xlabel(r"$t$ [ns]")
+        ax.set_ylabel("Average albedo [a.u]")
+        _albedo_ylim(ax)
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=11, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3, frameon=False, columnspacing=1.2)
+        ax.set_xlim(0.5, 3.0)
+        fig.tight_layout()
+        save_figure_to_path(ALBEDO_FIG_DIR / "albedo_vs_time.png", dpi=200)
+        plt.close(fig)
 
     # Figure 2: a(z), all sleeves side by side; then one figure per sleeve
     n = len(profiles)

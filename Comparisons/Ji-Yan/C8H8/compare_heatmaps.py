@@ -74,7 +74,8 @@ dispatch_out = model_main.analytic_wave_front_dispatch(
 bessel_data = dispatch_out[5]
 
 # Find model snapshot closest to 1.0 ns
-closest_t_ns = min(bessel_data.keys(), key=lambda k: abs(k - 1.0))
+# bessel_data also holds the string keys 'tau_t' and 'mfp_t'; only the numeric (time) keys are snapshots
+closest_t_ns = min((k for k in bessel_data if not isinstance(k, str)), key=lambda k: abs(k - 1.0))
 snapshot = bessel_data[closest_t_ns]
 print(f"Loaded model snapshot at: {closest_t_ns:.4f} ns")
 
@@ -85,6 +86,24 @@ Ts_1ns = dispatch_out[1][t_idx]
 xF_1ns = dispatch_out[0][t_idx]
 
 # 5. Evaluate model at simulation grid points
+# Radial amplitude: the diffusing (Kirchhoff) variable is T^(4+alpha), so the lowest Bessel mode is
+# applied to it: T^(4+alpha) ~ J0(kappa_0 r). It is normalized so the area average of T^(4+alpha) over
+# the foam cross-section equals the 1D model's Ts^(4+alpha) (area mean of J0 = 2 J1(x)/x, x = kappa_0 R).
+# Set RADIAL_AMPLITUDE = False for the old field (Ts uniform in r, only the front curved).
+RADIAL_AMPLITUDE = True
+x0 = kappa_0 * R_cm
+J0_area_mean = 2.0 * special.j1(x0) / x0
+
+
+def radial_amplitude(r_val):
+    if not RADIAL_AMPLITUDE:
+        return 1.0
+    return (special.j0(kappa_0 * r_val) / J0_area_mean) ** (1.0 / (4.0 + alpha))
+
+
+print(f"kappa_0 R = {x0:.4f}, J0(kappa_0 R) = {special.j0(x0):.4f}; "
+      f"Ts factor on axis {radial_amplitude(0.0):.4f}, at r=R {radial_amplitude(R_cm):.4f}")
+
 T_model_2d = np.zeros((nz, nr))
 for i, z_val in enumerate(z_unique):
     for j, r_val in enumerate(r_unique):
@@ -92,7 +111,7 @@ for i, z_val in enumerate(z_unique):
             # Model front position at this radius
             z_F = xF_1ns * special.j0(kappa_0 * r_val)
             if z_val < z_F:
-                T_model_2d[i, j] = Ts_1ns * ((1.0 - z_val / z_F) ** exponent)
+                T_model_2d[i, j] = Ts_1ns * radial_amplitude(r_val) * ((1.0 - z_val / z_F) ** exponent)
             else:
                 T_model_2d[i, j] = 0.0
         else:
@@ -103,6 +122,10 @@ plt.rcParams.update({
     'font.family': 'serif',
     'text.usetex': True,
     'axes.unicode_minus': False,
+    # parameters.py sets font.size/ticks to 25; restore the sizes this figure was laid out for
+    'font.size': 10,
+    'xtick.labelsize': 10,
+    'ytick.labelsize': 10,
 })
 
 # 6. Generate side-by-side comparison plot

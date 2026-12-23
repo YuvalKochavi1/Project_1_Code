@@ -661,7 +661,7 @@ class SelfSimilarDiffusion2D:
         interface_faces : ndarray, shape (Nr-1,), dtype=bool
             True where a face is at the material interface (foam <-> gold).
         """
-        r_mask_foam = self.r < self.R_foam
+        r_mask_foam = self.r <= self.R_foam
         interface_faces = r_mask_foam[:-1] != r_mask_foam[1:]
         return interface_faces
     
@@ -906,7 +906,7 @@ class SelfSimilarDiffusion2D:
 
         if marshak_boundary:
             # Apply Marshak boundary at z=0: foam with drive, gold with vacuum (E_vac = 0)
-            mask_foam = self.r < self.R_foam
+            mask_foam = self.r <= self.R_foam
             alpha_vec = 2.0 * D_z_face[0, :] / (self.c * self.dz)
             A_diag[0] = 1.0 + alpha_vec
             off_ip[0] = -alpha_vec
@@ -1159,14 +1159,14 @@ class SelfSimilarDiffusion2D:
     def compute_energy_foam(self, stored_Um):
         """Total foam energy vs time (axisymmetric), in erg.
 
-        Foam region is defined consistently with the material mask: r < R_foam.
+        Foam region is defined consistently with the material mask: r <= R_foam.
         Convert to hJ by multiplying by 1e-9 (since 1 erg = 1e-9 hJ).
         
         In vacuum mode, the entire radial region is foam (up to R_foam).
         """
 
         r_nodes = np.asarray(self.r, dtype=float)
-        mask_foam = r_nodes < float(self.R_foam)
+        mask_foam = r_nodes <= float(self.R_foam)
         if np.count_nonzero(mask_foam) < 2:
             # Fallback: return zeros if mask has < 2 nodes
             Um = np.asarray(stored_Um)
@@ -1179,7 +1179,7 @@ class SelfSimilarDiffusion2D:
     def compute_energy_gold(self, stored_Um):
         """Total outer-coat energy vs time (axisymmetric), in erg.
 
-        Outer region is defined consistently with the material mask: r >= R_foam.
+        Outer region is defined consistently with the material mask: r > R_foam.
         Convert to hJ by multiplying by 1e-9 (since 1 erg = 1e-9 hJ).
         
         Returns zero array if no outer region exists (vacuum mode).
@@ -1193,7 +1193,7 @@ class SelfSimilarDiffusion2D:
                 return np.zeros(Um.shape[0], dtype=float)
 
         r_nodes = np.asarray(self.r, dtype=float)
-        mask_outer = r_nodes >= float(self.R_foam)
+        mask_outer = r_nodes > float(self.R_foam)
         if np.count_nonzero(mask_outer) < 2:
             # Fallback: return zeros if mask has < 2 nodes (shouldn't happen with proper grids, but safety)
             Um = np.asarray(stored_Um)
@@ -1230,7 +1230,7 @@ class SelfSimilarDiffusion2D:
         threshold = float(threshold)
         T_cold = float(T_cold)
 
-        mask_outer = np.asarray(self.r, dtype=float) >= float(self.R_foam)
+        mask_outer = np.asarray(self.r, dtype=float) > float(self.R_foam)
         if np.count_nonzero(mask_outer) == 0:
             return np.zeros(self.Nz, dtype=int)
 
@@ -1351,7 +1351,7 @@ def solve_q_from_dr0(gold_width, N, dr0):
 def make_r_two_block(R_foam, gold_width, Nr_foam, Nr_gold, dr0=None):
     """
     Build radial nodes for:
-      - foam region [0, R_foam): uniform with Nr_foam nodes (endpoint=False)
+      - foam region [0, R_foam]: uniform with Nr_foam nodes (endpoint included; the node at R_foam is foam)
       - gold region [R_foam, R_foam+gold_width]: geometric widths
 
     Choose dr0 = first gold cell width at the foam–gold interface (I can choose this to be small, e.g. gold_width/1000)

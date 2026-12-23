@@ -327,7 +327,12 @@ def _compute_z_front_radial_snapshot(z_front, j0_profile):
     """Compute z_F(r,t) from centerline front and radial J0 profile."""
     j0_center = j0_profile[0] if j0_profile[0] != 0 else 1.0
     # j0_center is zero beacuse J_0(0) = 1, but we want to avoid division by zero if the profile is zero at the center for some reason. In that case, we can just return z_front as is, since the radial profile would be flat.
-    return float(z_front) * (j0_profile / j0_center)
+    # HR: x_F ~ T^((4+alpha-beta)/2) and j0_profile ~ T^4, so z_F ~ J0^((4+alpha-beta)/8)
+    p = (4 + alpha - beta) / 8
+    p=1
+    # the sqrt(2*eps) approximation passes J0's first zero (2.405) when eps > 2.89, making the ratio negative -> clip
+    ratio = np.clip(j0_profile / j0_center, 0.0, None)
+    return float(z_front) * ratio**p
 
 
 def _store_bessel_snapshot(

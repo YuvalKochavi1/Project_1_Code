@@ -22,7 +22,7 @@ from simulation_2d_plots import (
 
 heatmap_times = (1e-9, 2e-9, 2.5e-9)  # default; overridden per-material below
 
-Material = "Ta2O5"
+Material = "SiO2_gold"
 CoatingMaterial = "Gold"
 if Material == "SiO2" or Material == "Ta2O5":
     Experiment = "Back"
@@ -64,8 +64,8 @@ def create_simulation(
     material: str = Material,
     coating_material: str = "Gold",
     R_foam: float | None = None,
-    Nz: int = 550,
-    Nr_foam: int = 550,
+    Nz: int = 50,
+    Nr_foam: int = 50,
     kind_of_D_face: str = "arithmetic",
     chi: float = 1000.0,
     T_material_0_K: float = 300.0,
@@ -131,7 +131,7 @@ def create_simulation(
 
     elif material == "SiO2_gold":
         f = 8.77 * 10**13          # fudge factor for sigma (new model) [erg/g]
-        g = 1 / 9175      
+        g = 1 / 9175   
         alpha = 3.53     # opacity exponent
         beta_exp = 1.1       # beta exponent
         lambda_param = 0.75
